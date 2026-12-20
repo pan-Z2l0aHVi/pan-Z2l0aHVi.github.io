@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -30,7 +30,7 @@
     body {
       margin: 0;
       padding: 48px 20px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
@@ -40,15 +40,10 @@
       margin: 0 auto;
     }
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 24px;
       font-size: 28px;
       font-weight: 700;
       letter-spacing: -0.02em;
-    }
-    p.subtitle {
-      margin: 0 0 28px;
-      color: var(--muted);
-      font-size: 14px;
     }
     section {
       margin-bottom: 24px;
@@ -114,14 +109,13 @@
 <body>
   <main>
     <h1>greypan.com</h1>
-    <p class="subtitle">GitHub Pages 自动发现导航（实时拉取自 GitHub API）</p>
-    <div id="app"><div class="status">正在加载最新的 GitHub Pages 目录…</div></div>
+    <div id="app"><div class="status">Loading…</div></div>
   </main>
 
   <script>
     (function () {
       const OWNER = 'pan-Z2l0aHVi';
-      const CACHE_KEY = 'gh_pages_nav_v1';
+      const CACHE_KEY = 'gh_pages_nav_v2';
       const app = document.getElementById('app');
 
       function decodeBase64Utf8(b64) {
@@ -141,7 +135,7 @@
           .filter(Boolean);
       }
 
-      function makeLinkItem(label, href, meta) {
+      function makeLinkItem(label, href) {
         const li = document.createElement('li');
         const a = document.createElement('a');
         a.href = href;
@@ -151,7 +145,7 @@
         name.textContent = label;
         const path = document.createElement('div');
         path.className = 'path';
-        path.textContent = meta || href;
+        path.textContent = href;
         const arrow = document.createElement('span');
         arrow.className = 'arrow';
         arrow.textContent = '→';
@@ -163,12 +157,12 @@
         return li;
       }
 
-      function render(groups, note) {
+      function render(groups, errorText) {
         app.innerHTML = '';
         if (!groups.length) {
           const empty = document.createElement('div');
           empty.className = 'status';
-          empty.textContent = note || '未发现已开启 GitHub Pages 的仓库。';
+          empty.textContent = errorText || 'No GitHub Pages repositories found.';
           app.appendChild(empty);
           return;
         }
@@ -178,18 +172,12 @@
           h2.textContent = group.repo;
           const ul = document.createElement('ul');
           group.items.forEach(function (item) {
-            ul.appendChild(makeLinkItem(item.label, item.href, item.meta));
+            ul.appendChild(makeLinkItem(item.label, item.href));
           });
           section.appendChild(h2);
           section.appendChild(ul);
           app.appendChild(section);
         });
-        if (note) {
-          const foot = document.createElement('p');
-          foot.className = 'subtitle';
-          foot.textContent = note;
-          app.appendChild(foot);
-        }
       }
 
       async function fetchSubApps(repoName) {
@@ -212,7 +200,7 @@
           'https://api.github.com/users/' + OWNER + '/repos?per_page=100&sort=updated',
           { headers: { Accept: 'application/vnd.github+json' } }
         );
-        if (!res.ok) throw new Error('GitHub API HTTP ' + res.status);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const repos = await res.json();
         const userSite = (OWNER + '.github.io').toLowerCase();
         const pagesRepos = repos.filter(function (r) {
@@ -222,28 +210,17 @@
         const groups = await Promise.all(
           pagesRepos.map(async function (r) {
             const subApps = await fetchSubApps(r.name);
-            const items = [];
-            if (subApps.length) {
-              subApps.forEach(function (appName) {
-                items.push({
-                  label: appName,
-                  href: '/' + r.name + '/' + appName + '/',
-                  meta: '/' + r.name + '/' + appName + '/'
-                });
-              });
-            } else {
-              items.push({
-                label: r.description || r.name,
-                href: '/' + r.name + '/',
-                meta: '/' + r.name + '/'
-              });
-            }
+            const items = subApps.length
+              ? subApps.map(function (appName) {
+                  return { label: appName, href: '/' + r.name + '/' + appName + '/' };
+                })
+              : [{ label: r.name, href: '/' + r.name + '/' }];
             return { repo: r.name, items: items };
           })
         );
 
         try {
-          localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), groups: groups }));
+          localStorage.setItem(CACHE_KEY, JSON.stringify(groups));
         } catch (_) {}
         render(groups);
       }
@@ -251,12 +228,12 @@
       load().catch(function (err) {
         try {
           const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-          if (cached && Array.isArray(cached.groups) && cached.groups.length) {
-            render(cached.groups, '实时拉取失败（' + err.message + '），当前展示本地缓存。');
+          if (Array.isArray(cached) && cached.length) {
+            render(cached);
             return;
           }
         } catch (_) {}
-        render([], '加载失败：' + err.message + '。请稍后刷新重试。');
+        render([], 'Failed to load (' + err.message + ').');
       });
     })();
   </script>
