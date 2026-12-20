@@ -1,0 +1,242 @@
+name: Build Pages Index
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate static index.html
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          USER_SITE: ${{ github.event.repository.name }}
+        run: |
+          mkdir -p dist
+          if [ -f CNAME ]; then
+            cp CNAME dist/CNAME
+          fi
+          python3 - <<'PY'
+          import base64
+          import html
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          owner = os.environ["OWNER"]
+          user_site = os.environ["USER_SITE"].lower()
+          token = os.environ.get("GITHUB_TOKEN", "")
+
+          def gh_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {token}" if token else "",
+                      "User-Agent": f"{owner}-pages-index",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def fetch_demo_apps(repo_name):
+              url = f"https://api.github.com/repos/{owner}/{repo_name}/contents/.github/workflows/deploy-pages.yml"
+              try:
+                  data = gh_get(url)
+                  content = base64.b64decode(data.get("content", "")).decode("utf-8")
+              except Exception:
+                  return []
+              m = re.search(r"^\s*DEMO_APPS:\s*(.+)$", content, re.M)
+              if not m:
+                  return []
+              raw = m.group(1).strip().strip("\"'")
+              return [x for x in raw.split() if x]
+
+          repos = gh_get(f"https://api.github.com/users/{owner}/repos?per_page=100&sort=updated")
+          pages_repos = [
+              r for r in repos
+              if r.get("has_pages") and r["name"].lower() != user_site
+          ]
+
+          sections_html = []
+          for r in pages_repos:
+              repo_name = r["name"]
+              sub_apps = fetch_demo_apps(repo_name)
+              if sub_apps:
+                  items = [
+                      (app, f"/{repo_name}/{app}/")
+                      for app in sub_apps
+                  ]
+              else:
+                  items = [(repo_name, f"/{repo_name}/")]
+
+              li_html = "\n".join(
+                  f'        <li><a href="{html.escape(href)}">'
+                  f'<div><div class="name">{html.escape(label)}</div>'
+                  f'<div class="path">{html.escape(href)}</div></div>'
+                  f'<span class="arrow">&#8594;</span></a></li>'
+                  for label, href in items
+              )
+              sections_html.append(
+                  f"    <section>\n"
+                  f"      <h2>{html.escape(repo_name)}</h2>\n"
+                  f"      <ul>\n{li_html}\n      </ul>\n"
+                  f"    </section>"
+              )
+
+          body_content = "\n".join(sections_html) if sections_html else '    <div class="empty">No sites found.</div>'
+          domain = open("CNAME", "r", encoding="utf-8").read().strip() if os.path.exists("CNAME") else f"{owner}.github.io"
+
+          page = f"""<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>{html.escape(domain)}</title>
+            <style>
+              :root {{
+                color-scheme: light dark;
+                --bg: #f6f7f9;
+                --card: #ffffff;
+                --text: #111827;
+                --muted: #6b7280;
+                --border: #e5e7eb;
+                --hover: #f3f4f6;
+                --accent: #2563eb;
+              }}
+              @media (prefers-color-scheme: dark) {{
+                :root {{
+                  --bg: #0d1117;
+                  --card: #161b22;
+                  --text: #e6edf3;
+                  --muted: #8b949e;
+                  --border: #30363d;
+                  --hover: #1f2630;
+                  --accent: #58a6ff;
+                }}
+              }}
+              * {{ box-sizing: border-box; }}
+              body {{
+                margin: 0;
+                padding: 48px 20px;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                background: var(--bg);
+                color: var(--text);
+                line-height: 1.5;
+              }}
+              main {{
+                max-width: 680px;
+                margin: 0 auto;
+              }}
+              h1 {{
+                margin: 0 0 24px;
+                font-size: 28px;
+                font-weight: 700;
+                letter-spacing: -0.02em;
+              }}
+              section {{
+                margin-bottom: 24px;
+              }}
+              h2 {{
+                margin: 0 0 10px;
+                font-size: 12px;
+                font-weight: 600;
+                text-transform: uppercase;
+                letter-spacing: 0.06em;
+                color: var(--muted);
+              }}
+              ul {{
+                list-style: none;
+                margin: 0;
+                padding: 0;
+                background: var(--card);
+                border: 1px solid var(--border);
+                border-radius: 12px;
+                overflow: hidden;
+              }}
+              li + li {{
+                border-top: 1px solid var(--border);
+              }}
+              a {{
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 14px 16px;
+                color: inherit;
+                text-decoration: none;
+                transition: background 0.12s ease;
+              }}
+              a:hover {{
+                background: var(--hover);
+              }}
+              .name {{
+                font-weight: 600;
+                font-size: 15px;
+              }}
+              .path {{
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                font-size: 12px;
+                white-space: nowrap;
+              }}
+              .arrow {{
+                color: var(--accent);
+                font-size: 14px;
+                flex-shrink: 0;
+              }}
+              .empty {{
+                color: var(--muted);
+                font-size: 13px;
+                padding: 16px;
+                background: var(--card);
+                border: 1px solid var(--border);
+                border-radius: 12px;
+              }}
+            </style>
+          </head>
+          <body>
+            <main>
+              <h1>{html.escape(domain)}</h1>
+          {body_content}
+            </main>
+          </body>
+          </html>
+          """
+          with open("dist/index.html", "w", encoding="utf-8") as f:
+              f.write(page)
+          PY
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
