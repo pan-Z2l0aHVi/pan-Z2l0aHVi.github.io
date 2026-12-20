@@ -43,6 +43,7 @@ jobs:
           import json
           import os
           import re
+          import sys
           import urllib.error
           import urllib.parse
           import urllib.request
@@ -53,15 +54,19 @@ jobs:
           domain = open("CNAME", "r", encoding="utf-8").read().strip() if os.path.exists("CNAME") else f"{owner}.github.io"
           base_origin = f"https://{domain}"
 
+          def log_warning(context, err):
+              if isinstance(err, urllib.error.HTTPError) and err.code == 404:
+                  return
+              print(f"WARN: {context}: {err}", file=sys.stderr)
+
           def gh_get(url):
-              req = urllib.request.Request(
-                  url,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {token}" if token else "",
-                      "User-Agent": f"{owner}-pages-index",
-                  },
-              )
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": f"{owner}-pages-index",
+              }
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              req = urllib.request.Request(url, headers=headers)
               with urllib.request.urlopen(req, timeout=20) as resp:
                   return json.loads(resp.read().decode("utf-8"))
 
@@ -70,7 +75,8 @@ jobs:
               try:
                   data = gh_get(url)
                   content = base64.b64decode(data.get("content", "")).decode("utf-8")
-              except Exception:
+              except Exception as err:
+                  log_warning(f"fetch deploy-pages.yml for {repo_name}", err)
                   return []
               m = re.search(r"^\s*DEMO_APPS:\s*(.+)$", content, re.M)
               if not m:
@@ -109,7 +115,8 @@ jobs:
               try:
                   with urllib.request.urlopen(req, timeout=8) as resp:
                       return 200 <= resp.status < 400
-              except Exception:
+              except Exception as err:
+                  log_warning(f"HEAD {url}", err)
                   return False
 
           def resolve_page_icon(path):
@@ -133,8 +140,8 @@ jobs:
                       if parsed.netloc == domain:
                           return parsed.path + (f"?{parsed.query}" if parsed.query else "")
                       return abs_url
-              except Exception:
-                  pass
+              except Exception as err:
+                  log_warning(f"fetch icon HTML for {page_url}", err)
 
               for candidate in ("favicon.svg", "favicon.png", "favicon.ico"):
                   cand_url = urllib.parse.urljoin(page_url, candidate)
@@ -165,7 +172,8 @@ jobs:
                       icon_html = (
                           f'<span class="icon">'
                           f'<img src="{html.escape(icon_url)}" alt="" loading="lazy" '
-                          f'onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{{className:\'fallback\',textContent:\'{initial}\'}}))" />'
+                          f'data-initial="{initial}" '
+                          f'onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{{className:\'fallback\',textContent:this.dataset.initial}}))" />'
                           f'</span>'
                       )
                   else:
