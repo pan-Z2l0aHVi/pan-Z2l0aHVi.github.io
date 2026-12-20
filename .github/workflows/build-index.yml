@@ -36,6 +36,9 @@ jobs:
           if [ -f favicon.png ]; then
             cp favicon.png dist/favicon.png
           fi
+          if [ -f robots.txt ]; then
+            cp robots.txt dist/robots.txt
+          fi
           python3 - <<'PY'
           import base64
           import html
