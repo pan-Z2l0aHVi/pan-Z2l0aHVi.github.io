@@ -101,121 +101,163 @@
       font-size: 14px;
       flex-shrink: 0;
     }
-    .empty {
-      padding: 14px 16px;
+    .status {
       color: var(--muted);
       font-size: 13px;
+      padding: 16px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
     }
   </style>
 </head>
 <body>
   <main>
     <h1>greypan.com</h1>
-    <p class="subtitle">GitHub Pages 目录导航</p>
-
-    <section>
-      <h2>mono</h2>
-      <ul>
-        <li>
-          <a href="/mono/">
-            <div>
-              <div class="name">mono 首页</div>
-              <div class="path">/mono/</div>
-            </div>
-            <span class="arrow">→</span>
-          </a>
-        </li>
-        <li>
-          <a href="/mono/official-website/interweave/">
-            <div>
-              <div class="name">Interweave 官网</div>
-              <div class="path">/mono/official-website/interweave/</div>
-            </div>
-            <span class="arrow">→</span>
-          </a>
-        </li>
-        <li>
-          <a href="/mono/react-web-ui-demo/">
-            <div>
-              <div class="name">React Web UI Demo</div>
-              <div class="path">/mono/react-web-ui-demo/</div>
-            </div>
-            <span class="arrow">→</span>
-          </a>
-        </li>
-        <li>
-          <a href="/mono/vue-web-ui-demo/">
-            <div>
-              <div class="name">Vue Web UI Demo</div>
-              <div class="path">/mono/vue-web-ui-demo/</div>
-            </div>
-            <span class="arrow">→</span>
-          </a>
-        </li>
-        <li>
-          <a href="/mono/dev-kit-demo/">
-            <div>
-              <div class="name">Dev Kit Demo</div>
-              <div class="path">/mono/dev-kit-demo/</div>
-            </div>
-            <span class="arrow">→</span>
-          </a>
-        </li>
-        <li>
-          <a href="/mono/interweave-demo/">
-            <div>
-              <div class="name">Interweave Demo</div>
-              <div class="path">/mono/interweave-demo/</div>
-            </div>
-            <span class="arrow">→</span>
-          </a>
-        </li>
-      </ul>
-    </section>
-
-    <section id="other-section" hidden>
-      <h2>其他 GitHub Pages 仓库</h2>
-      <ul id="other-list"></ul>
-    </section>
+    <p class="subtitle">GitHub Pages 自动发现导航（实时拉取自 GitHub API）</p>
+    <div id="app"><div class="status">正在加载最新的 GitHub Pages 目录…</div></div>
   </main>
 
   <script>
     (function () {
-      const user = 'pan-Z2l0aHVi';
-      const skip = new Set([user.toLowerCase() + '.github.io', 'mono']);
-      fetch('https://api.github.com/users/' + user + '/repos?per_page=100')
-        .then(function (r) { return r.ok ? r.json() : []; })
-        .then(function (repos) {
-          const pages = (repos || []).filter(function (r) {
-            return r.has_pages && !skip.has(r.name.toLowerCase());
+      const OWNER = 'pan-Z2l0aHVi';
+      const CACHE_KEY = 'gh_pages_nav_v1';
+      const app = document.getElementById('app');
+
+      function decodeBase64Utf8(b64) {
+        const bin = atob(b64.replace(/\s+/g, ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+
+      function parseDemoApps(yamlText) {
+        const match = yamlText.match(/^\s*DEMO_APPS:\s*(.+)$/m);
+        if (!match) return [];
+        return match[1]
+          .replace(/["']/g, '')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+      }
+
+      function makeLinkItem(label, href, meta) {
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = href;
+        const info = document.createElement('div');
+        const name = document.createElement('div');
+        name.className = 'name';
+        name.textContent = label;
+        const path = document.createElement('div');
+        path.className = 'path';
+        path.textContent = meta || href;
+        const arrow = document.createElement('span');
+        arrow.className = 'arrow';
+        arrow.textContent = '→';
+        info.appendChild(name);
+        info.appendChild(path);
+        a.appendChild(info);
+        a.appendChild(arrow);
+        li.appendChild(a);
+        return li;
+      }
+
+      function render(groups, note) {
+        app.innerHTML = '';
+        if (!groups.length) {
+          const empty = document.createElement('div');
+          empty.className = 'status';
+          empty.textContent = note || '未发现已开启 GitHub Pages 的仓库。';
+          app.appendChild(empty);
+          return;
+        }
+        groups.forEach(function (group) {
+          const section = document.createElement('section');
+          const h2 = document.createElement('h2');
+          h2.textContent = group.repo;
+          const ul = document.createElement('ul');
+          group.items.forEach(function (item) {
+            ul.appendChild(makeLinkItem(item.label, item.href, item.meta));
           });
-          if (!pages.length) return;
-          const list = document.getElementById('other-list');
-          pages.sort(function (a, b) { return a.name.localeCompare(b.name); });
-          pages.forEach(function (r) {
-            const li = document.createElement('li');
-            const a = document.createElement('a');
-            a.href = '/' + r.name + '/';
-            const info = document.createElement('div');
-            const name = document.createElement('div');
-            name.className = 'name';
-            name.textContent = r.name;
-            const path = document.createElement('div');
-            path.className = 'path';
-            path.textContent = '/' + r.name + '/';
-            const arrow = document.createElement('span');
-            arrow.className = 'arrow';
-            arrow.textContent = '→';
-            info.appendChild(name);
-            info.appendChild(path);
-            a.appendChild(info);
-            a.appendChild(arrow);
-            li.appendChild(a);
-            list.appendChild(li);
-          });
-          document.getElementById('other-section').hidden = false;
-        })
-        .catch(function () {});
+          section.appendChild(h2);
+          section.appendChild(ul);
+          app.appendChild(section);
+        });
+        if (note) {
+          const foot = document.createElement('p');
+          foot.className = 'subtitle';
+          foot.textContent = note;
+          app.appendChild(foot);
+        }
+      }
+
+      async function fetchSubApps(repoName) {
+        try {
+          const res = await fetch(
+            'https://api.github.com/repos/' + OWNER + '/' + repoName + '/contents/.github/workflows/deploy-pages.yml',
+            { headers: { Accept: 'application/vnd.github+json' } }
+          );
+          if (!res.ok) return [];
+          const data = await res.json();
+          if (!data || !data.content) return [];
+          return parseDemoApps(decodeBase64Utf8(data.content));
+        } catch (_) {
+          return [];
+        }
+      }
+
+      async function load() {
+        const res = await fetch(
+          'https://api.github.com/users/' + OWNER + '/repos?per_page=100&sort=updated',
+          { headers: { Accept: 'application/vnd.github+json' } }
+        );
+        if (!res.ok) throw new Error('GitHub API HTTP ' + res.status);
+        const repos = await res.json();
+        const userSite = (OWNER + '.github.io').toLowerCase();
+        const pagesRepos = repos.filter(function (r) {
+          return r.has_pages && r.name.toLowerCase() !== userSite;
+        });
+
+        const groups = await Promise.all(
+          pagesRepos.map(async function (r) {
+            const subApps = await fetchSubApps(r.name);
+            const items = [];
+            if (subApps.length) {
+              subApps.forEach(function (appName) {
+                items.push({
+                  label: appName,
+                  href: '/' + r.name + '/' + appName + '/',
+                  meta: '/' + r.name + '/' + appName + '/'
+                });
+              });
+            } else {
+              items.push({
+                label: r.description || r.name,
+                href: '/' + r.name + '/',
+                meta: '/' + r.name + '/'
+              });
+            }
+            return { repo: r.name, items: items };
+          })
+        );
+
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), groups: groups }));
+        } catch (_) {}
+        render(groups);
+      }
+
+      load().catch(function (err) {
+        try {
+          const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+          if (cached && Array.isArray(cached.groups) && cached.groups.length) {
+            render(cached.groups, '实时拉取失败（' + err.message + '），当前展示本地缓存。');
+            return;
+          }
+        } catch (_) {}
+        render([], '加载失败：' + err.message + '。请稍后刷新重试。');
+      });
     })();
   </script>
 </body>
