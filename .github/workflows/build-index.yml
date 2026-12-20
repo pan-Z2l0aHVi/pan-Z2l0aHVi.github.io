@@ -33,18 +33,25 @@ jobs:
           if [ -f CNAME ]; then
             cp CNAME dist/CNAME
           fi
+          if [ -f favicon.png ]; then
+            cp favicon.png dist/favicon.png
+          fi
           python3 - <<'PY'
           import base64
           import html
+          from html.parser import HTMLParser
           import json
           import os
           import re
           import urllib.error
+          import urllib.parse
           import urllib.request
 
           owner = os.environ["OWNER"]
           user_site = os.environ["USER_SITE"].lower()
           token = os.environ.get("GITHUB_TOKEN", "")
+          domain = open("CNAME", "r", encoding="utf-8").read().strip() if os.path.exists("CNAME") else f"{owner}.github.io"
+          base_origin = f"https://{domain}"
 
           def gh_get(url):
               req = urllib.request.Request(
@@ -71,6 +78,70 @@ jobs:
               raw = m.group(1).strip().strip("\"'")
               return [x for x in raw.split() if x]
 
+          class IconParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.icons = []
+              def handle_starttag(self, tag, attrs):
+                  if tag.lower() != "link":
+                      return
+                  attr = {k.lower(): (v or "") for k, v in attrs}
+                  rel = attr.get("rel", "").lower().split()
+                  href = attr.get("href", "").strip()
+                  if not href:
+                      return
+                  if "icon" in rel or "apple-touch-icon" in rel:
+                      priority = 0
+                      if "icon" in rel and "svg" in attr.get("type", "").lower():
+                          priority = 3
+                      elif "icon" in rel:
+                          priority = 2
+                      elif "apple-touch-icon" in rel:
+                          priority = 1
+                      self.icons.append((priority, href))
+
+          def url_ok(url):
+              req = urllib.request.Request(
+                  url,
+                  method="HEAD",
+                  headers={"User-Agent": f"{owner}-pages-index"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=8) as resp:
+                      return 200 <= resp.status < 400
+              except Exception:
+                  return False
+
+          def resolve_page_icon(path):
+              page_url = urllib.parse.urljoin(base_origin, path)
+              try:
+                  req = urllib.request.Request(
+                      page_url,
+                      headers={"User-Agent": f"{owner}-pages-index"},
+                  )
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      body = resp.read(200_000).decode("utf-8", errors="ignore")
+                  parser = IconParser()
+                  parser.feed(body)
+                  if parser.icons:
+                      parser.icons.sort(key=lambda x: x[0], reverse=True)
+                      href = parser.icons[0][1]
+                      if href.startswith("data:"):
+                          return href
+                      abs_url = urllib.parse.urljoin(page_url, href)
+                      parsed = urllib.parse.urlparse(abs_url)
+                      if parsed.netloc == domain:
+                          return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                      return abs_url
+              except Exception:
+                  pass
+
+              for candidate in ("favicon.svg", "favicon.png", "favicon.ico"):
+                  cand_url = urllib.parse.urljoin(page_url, candidate)
+                  if url_ok(cand_url):
+                      return urllib.parse.urlparse(cand_url).path
+              return None
+
           repos = gh_get(f"https://api.github.com/users/{owner}/repos?per_page=100&sort=updated")
           pages_repos = [
               r for r in repos
@@ -82,29 +153,40 @@ jobs:
               repo_name = r["name"]
               sub_apps = fetch_demo_apps(repo_name)
               if sub_apps:
-                  items = [
-                      (app, f"/{repo_name}/{app}/")
-                      for app in sub_apps
-                  ]
+                  items = [(app, f"/{repo_name}/{app}/") for app in sub_apps]
               else:
                   items = [(repo_name, f"/{repo_name}/")]
 
-              li_html = "\n".join(
-                  f'        <li><a href="{html.escape(href)}">'
-                  f'<div><div class="name">{html.escape(label)}</div>'
-                  f'<div class="path">{html.escape(href)}</div></div>'
-                  f'<span class="arrow">&#8594;</span></a></li>'
-                  for label, href in items
-              )
+              li_lines = []
+              for label, href in items:
+                  icon_url = resolve_page_icon(href)
+                  initial = html.escape(label[:1].upper() if label else "?")
+                  if icon_url:
+                      icon_html = (
+                          f'<span class="icon">'
+                          f'<img src="{html.escape(icon_url)}" alt="" loading="lazy" '
+                          f'onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{{className:\'fallback\',textContent:\'{initial}\'}}))" />'
+                          f'</span>'
+                      )
+                  else:
+                      icon_html = f'<span class="icon"><span class="fallback">{initial}</span></span>'
+
+                  li_lines.append(
+                      f'        <li><a href="{html.escape(href)}">'
+                      f'<div class="left">{icon_html}'
+                      f'<div><div class="name">{html.escape(label)}</div>'
+                      f'<div class="path">{html.escape(href)}</div></div></div>'
+                      f'<span class="arrow">&#8594;</span></a></li>'
+                  )
+
               sections_html.append(
                   f"    <section>\n"
                   f"      <h2>{html.escape(repo_name)}</h2>\n"
-                  f"      <ul>\n{li_html}\n      </ul>\n"
+                  f"      <ul>\n" + "\n".join(li_lines) + "\n      </ul>\n"
                   f"    </section>"
               )
 
           body_content = "\n".join(sections_html) if sections_html else '    <div class="empty">No sites found.</div>'
-          domain = open("CNAME", "r", encoding="utf-8").read().strip() if os.path.exists("CNAME") else f"{owner}.github.io"
 
           page = f"""<!doctype html>
           <html lang="en">
@@ -112,6 +194,8 @@ jobs:
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1" />
             <title>{html.escape(domain)}</title>
+            <link rel="icon" type="image/png" href="/favicon.png" />
+            <link rel="apple-touch-icon" href="/favicon.png" />
             <style>
               :root {{
                 color-scheme: light dark;
@@ -122,6 +206,7 @@ jobs:
                 --border: #e5e7eb;
                 --hover: #f3f4f6;
                 --accent: #2563eb;
+                --icon-bg: #f3f4f6;
               }}
               @media (prefers-color-scheme: dark) {{
                 :root {{
@@ -132,6 +217,7 @@ jobs:
                   --border: #30363d;
                   --hover: #1f2630;
                   --accent: #58a6ff;
+                  --icon-bg: #21262d;
                 }}
               }}
               * {{ box-sizing: border-box; }}
@@ -188,6 +274,34 @@ jobs:
               }}
               a:hover {{
                 background: var(--hover);
+              }}
+              .left {{
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                min-width: 0;
+              }}
+              .icon {{
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: var(--icon-bg);
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
+                overflow: hidden;
+              }}
+              .icon img {{
+                width: 22px;
+                height: 22px;
+                object-fit: contain;
+                display: block;
+              }}
+              .fallback {{
+                font-size: 13px;
+                font-weight: 700;
+                color: var(--muted);
               }}
               .name {{
                 font-weight: 600;
