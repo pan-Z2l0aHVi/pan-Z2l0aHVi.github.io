@@ -72,14 +72,6 @@ jobs:
               f"{base_origin}/mono/dev-kit-demo/sitemap.xml",
           ]
 
-          FALLBACK_DESCRIPTIONS = {
-              "official-website": "Interweave 官网：轻量、离线、隐私优先的本地文件与网页灵感库。",
-              "interweave-demo": "Interweave 浏览器在线交互演示沙箱，体验标签、画廊与星图视图。",
-              "react-web-ui-demo": "@greypan/web-ui 跨框架 Web Components 组件库 React 19 交互文档。",
-              "vue-web-ui-demo": "@greypan/web-ui 跨框架 Web Components 组件库 Vue 3 交互文档。",
-              "dev-kit-demo": "GreyPan Dev Kit 零依赖 TypeScript 工具库与 Vite 构建插件文档中心。",
-          }
-
           def log_warning(context, err):
               if isinstance(err, urllib.error.HTTPError) and err.code == 404:
                   return
@@ -110,33 +102,28 @@ jobs:
               raw = m.group(1).strip().strip("\"'")
               return [x for x in raw.split() if x]
 
-          class PageMetaParser(HTMLParser):
+          class IconParser(HTMLParser):
               def __init__(self):
                   super().__init__()
                   self.icons = []
-                  self.description = ""
+
               def handle_starttag(self, tag, attrs):
-                  tag_lower = tag.lower()
+                  if tag.lower() != "link":
+                      return
                   attr = {k.lower(): (v or "") for k, v in attrs}
-                  if tag_lower == "link":
-                      rel = attr.get("rel", "").lower().split()
-                      href = attr.get("href", "").strip()
-                      if not href:
-                          return
-                      if "icon" in rel or "apple-touch-icon" in rel:
-                          priority = 0
-                          if "icon" in rel and "svg" in attr.get("type", "").lower():
-                              priority = 3
-                          elif "icon" in rel:
-                              priority = 2
-                          elif "apple-touch-icon" in rel:
-                              priority = 1
-                          self.icons.append((priority, href))
-                  elif tag_lower == "meta" and not self.description:
-                      if attr.get("name", "").strip().lower() == "description":
-                          content = html.unescape(attr.get("content", "")).strip()
-                          if content:
-                              self.description = content
+                  rel = attr.get("rel", "").lower().split()
+                  href = attr.get("href", "").strip()
+                  if not href:
+                      return
+                  if "icon" in rel or "apple-touch-icon" in rel:
+                      priority = 0
+                      if "icon" in rel and "svg" in attr.get("type", "").lower():
+                          priority = 3
+                      elif "icon" in rel:
+                          priority = 2
+                      elif "apple-touch-icon" in rel:
+                          priority = 1
+                      self.icons.append((priority, href))
 
           def url_ok(url):
               req = urllib.request.Request(
@@ -176,10 +163,9 @@ jobs:
                   print(f"WARN: sitemap check failed for {url}: {err}", file=sys.stderr)
                   return False
 
-          def resolve_page_meta(path):
+          def resolve_page_icon(path):
               page_url = urllib.parse.urljoin(base_origin, path)
               icon_url = None
-              description = ""
               try:
                   req = urllib.request.Request(
                       page_url,
@@ -187,9 +173,8 @@ jobs:
                   )
                   with urllib.request.urlopen(req, timeout=10) as resp:
                       body = resp.read(200_000).decode("utf-8", errors="ignore")
-                  parser = PageMetaParser()
+                  parser = IconParser()
                   parser.feed(body)
-                  description = parser.description
                   if parser.icons:
                       parser.icons.sort(key=lambda x: x[0], reverse=True)
                       href = parser.icons[0][1]
@@ -203,7 +188,7 @@ jobs:
                           else:
                               icon_url = abs_url
               except Exception as err:
-                  log_warning(f"fetch HTML meta for {page_url}", err)
+                  log_warning(f"fetch HTML icon for {page_url}", err)
 
               if not icon_url:
                   for candidate in ("favicon.svg", "favicon.png", "favicon.ico"):
@@ -211,7 +196,7 @@ jobs:
                       if url_ok(cand_url):
                           icon_url = urllib.parse.urlparse(cand_url).path
                           break
-              return icon_url, description
+              return icon_url
 
           repos = gh_get(f"https://api.github.com/users/{owner}/repos?per_page=100&sort=updated")
           pages_repos = [
@@ -231,8 +216,7 @@ jobs:
 
               li_lines = []
               for label, href in items:
-                  icon_url, scraped_desc = resolve_page_meta(href)
-                  desc_text = scraped_desc or FALLBACK_DESCRIPTIONS.get(label, "")
+                  icon_url = resolve_page_icon(href)
                   initial = html.escape(label[:1].upper() if label else "?", quote=True)
                   if icon_url:
                       icon_html = (
@@ -245,17 +229,12 @@ jobs:
                   else:
                       icon_html = f'<span class="icon"><span class="fallback">{initial}</span></span>'
 
-                  desc_html = (
-                      f'<div class="desc">{html.escape(desc_text, quote=True)}</div>'
-                      if desc_text
-                      else ""
-                  )
                   li_lines.append(
                       f'        <li><a href="{html.escape(href, quote=True)}">'
                       f'<div class="left">{icon_html}'
                       f'<div class="meta"><div class="name">{html.escape(label, quote=True)}</div>'
                       f'<div class="path">{html.escape(href, quote=True)}</div>'
-                      f'{desc_html}</div></div>'
+                      f'</div></div>'
                       f'<span class="arrow">&#8594;</span></a></li>'
                   )
 
@@ -467,12 +446,6 @@ jobs:
                 font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
                 font-size: 12px;
                 white-space: nowrap;
-              }}
-              .desc {{
-                margin-top: 4px;
-                color: var(--muted);
-                font-size: 13px;
-                line-height: 1.4;
               }}
               .arrow {{
                 color: var(--accent);
