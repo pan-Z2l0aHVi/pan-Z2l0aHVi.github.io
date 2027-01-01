@@ -64,6 +64,7 @@ jobs:
               "Interweave local-first knowledge workspace, @greypan/web-ui (React & Vue), "
               "and @greypan Dev Kit TypeScript libraries."
           )
+          repo_url = f"https://github.com/{owner}/mono"
 
           FALLBACK_SITEMAPS = [
               f"{base_origin}/mono/official-website/sitemap.xml",
@@ -370,6 +371,13 @@ jobs:
                 font-size: 14px;
                 color: var(--muted);
               }}
+              .subtitle a {{
+                color: var(--accent);
+                text-decoration: none;
+              }}
+              .subtitle a:hover {{
+                text-decoration: underline;
+              }}
               section {{
                 margin-bottom: 24px;
               }}
@@ -465,7 +473,7 @@ jobs:
           <body>
             <main>
               <h1>{html.escape(domain, quote=True)}</h1>
-              <p class="subtitle">{html.escape(site_description, quote=True)}</p>
+              <p class="subtitle"><a href="{html.escape(repo_url, quote=True)}" target="_blank" rel="noopener">{html.escape(repo_url, quote=True)}</a></p>
           {body_content}
             </main>
           </body>
