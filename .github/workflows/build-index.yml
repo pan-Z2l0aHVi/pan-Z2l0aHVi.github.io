@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate static index.html
+      - name: Generate static index.html and sitemap_index.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
@@ -41,6 +41,7 @@ jobs:
           fi
           python3 - <<'PY'
           import base64
+          from datetime import datetime, timezone
           import html
           from html.parser import HTMLParser
           import json
@@ -56,6 +57,28 @@ jobs:
           token = os.environ.get("GITHUB_TOKEN", "")
           domain = "greypan.com"
           base_origin = f"https://{domain}"
+          og_image_url = f"{base_origin}/mono/official-website/interweave/og-cover.png"
+          site_title = f"{domain} · GreyPan Projects"
+          site_description = (
+              "GreyPan open-source projects, documentation, and interactive demos: "
+              "Interweave local-first knowledge workspace, @greypan/web-ui (React & Vue), "
+              "and @greypan Dev Kit TypeScript libraries."
+          )
+
+          FALLBACK_SITEMAPS = [
+              f"{base_origin}/mono/official-website/sitemap.xml",
+              f"{base_origin}/mono/react-web-ui-demo/sitemap.xml",
+              f"{base_origin}/mono/vue-web-ui-demo/sitemap.xml",
+              f"{base_origin}/mono/dev-kit-demo/sitemap.xml",
+          ]
+
+          FALLBACK_DESCRIPTIONS = {
+              "official-website": "Interweave 官网：轻量、离线、隐私优先的本地文件与网页灵感库。",
+              "interweave-demo": "Interweave 浏览器在线交互演示沙箱，体验标签、画廊与星图视图。",
+              "react-web-ui-demo": "@greypan/web-ui 跨框架 Web Components 组件库 React 19 交互文档。",
+              "vue-web-ui-demo": "@greypan/web-ui 跨框架 Web Components 组件库 Vue 3 交互文档。",
+              "dev-kit-demo": "GreyPan Dev Kit 零依赖 TypeScript 工具库与 Vite 构建插件文档中心。",
+          }
 
           def log_warning(context, err):
               if isinstance(err, urllib.error.HTTPError) and err.code == 404:
@@ -87,27 +110,33 @@ jobs:
               raw = m.group(1).strip().strip("\"'")
               return [x for x in raw.split() if x]
 
-          class IconParser(HTMLParser):
+          class PageMetaParser(HTMLParser):
               def __init__(self):
                   super().__init__()
                   self.icons = []
+                  self.description = ""
               def handle_starttag(self, tag, attrs):
-                  if tag.lower() != "link":
-                      return
+                  tag_lower = tag.lower()
                   attr = {k.lower(): (v or "") for k, v in attrs}
-                  rel = attr.get("rel", "").lower().split()
-                  href = attr.get("href", "").strip()
-                  if not href:
-                      return
-                  if "icon" in rel or "apple-touch-icon" in rel:
-                      priority = 0
-                      if "icon" in rel and "svg" in attr.get("type", "").lower():
-                          priority = 3
-                      elif "icon" in rel:
-                          priority = 2
-                      elif "apple-touch-icon" in rel:
-                          priority = 1
-                      self.icons.append((priority, href))
+                  if tag_lower == "link":
+                      rel = attr.get("rel", "").lower().split()
+                      href = attr.get("href", "").strip()
+                      if not href:
+                          return
+                      if "icon" in rel or "apple-touch-icon" in rel:
+                          priority = 0
+                          if "icon" in rel and "svg" in attr.get("type", "").lower():
+                              priority = 3
+                          elif "icon" in rel:
+                              priority = 2
+                          elif "apple-touch-icon" in rel:
+                              priority = 1
+                          self.icons.append((priority, href))
+                  elif tag_lower == "meta" and not self.description:
+                      if attr.get("name", "").strip().lower() == "description":
+                          content = html.unescape(attr.get("content", "")).strip()
+                          if content:
+                              self.description = content
 
           def url_ok(url):
               req = urllib.request.Request(
@@ -122,8 +151,35 @@ jobs:
                   log_warning(f"HEAD {url}", err)
                   return False
 
-          def resolve_page_icon(path):
+          def fetch_valid_sitemap(url):
+              req = urllib.request.Request(
+                  url,
+                  method="GET",
+                  headers={"User-Agent": f"{owner}-pages-index"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      status = getattr(resp, "status", 200)
+                      content_type = (resp.headers.get("Content-Type") or "").lower()
+                      body = resp.read(200_000).decode("utf-8", errors="ignore")
+                  if not (200 <= status < 300):
+                      print(f"WARN: sitemap {url} returned HTTP {status}", file=sys.stderr)
+                      return False
+                  if "xml" not in content_type:
+                      print(f"WARN: sitemap {url} has non-XML Content-Type: {content_type}", file=sys.stderr)
+                      return False
+                  if "<urlset" not in body:
+                      print(f"WARN: sitemap {url} body missing <urlset>", file=sys.stderr)
+                      return False
+                  return True
+              except Exception as err:
+                  print(f"WARN: sitemap check failed for {url}: {err}", file=sys.stderr)
+                  return False
+
+          def resolve_page_meta(path):
               page_url = urllib.parse.urljoin(base_origin, path)
+              icon_url = None
+              description = ""
               try:
                   req = urllib.request.Request(
                       page_url,
@@ -131,26 +187,31 @@ jobs:
                   )
                   with urllib.request.urlopen(req, timeout=10) as resp:
                       body = resp.read(200_000).decode("utf-8", errors="ignore")
-                  parser = IconParser()
+                  parser = PageMetaParser()
                   parser.feed(body)
+                  description = parser.description
                   if parser.icons:
                       parser.icons.sort(key=lambda x: x[0], reverse=True)
                       href = parser.icons[0][1]
                       if href.startswith("data:"):
-                          return href
-                      abs_url = urllib.parse.urljoin(page_url, href)
-                      parsed = urllib.parse.urlparse(abs_url)
-                      if parsed.netloc == domain:
-                          return parsed.path + (f"?{parsed.query}" if parsed.query else "")
-                      return abs_url
+                          icon_url = href
+                      else:
+                          abs_url = urllib.parse.urljoin(page_url, href)
+                          parsed = urllib.parse.urlparse(abs_url)
+                          if parsed.netloc == domain:
+                              icon_url = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                          else:
+                              icon_url = abs_url
               except Exception as err:
-                  log_warning(f"fetch icon HTML for {page_url}", err)
+                  log_warning(f"fetch HTML meta for {page_url}", err)
 
-              for candidate in ("favicon.svg", "favicon.png", "favicon.ico"):
-                  cand_url = urllib.parse.urljoin(page_url, candidate)
-                  if url_ok(cand_url):
-                      return urllib.parse.urlparse(cand_url).path
-              return None
+              if not icon_url:
+                  for candidate in ("favicon.svg", "favicon.png", "favicon.ico"):
+                      cand_url = urllib.parse.urljoin(page_url, candidate)
+                      if url_ok(cand_url):
+                          icon_url = urllib.parse.urlparse(cand_url).path
+                          break
+              return icon_url, description
 
           repos = gh_get(f"https://api.github.com/users/{owner}/repos?per_page=100&sort=updated")
           pages_repos = [
@@ -159,6 +220,7 @@ jobs:
           ]
 
           sections_html = []
+          verified_sitemaps = []
           for r in pages_repos:
               repo_name = r["name"]
               sub_apps = fetch_demo_apps(repo_name)
@@ -169,12 +231,13 @@ jobs:
 
               li_lines = []
               for label, href in items:
-                  icon_url = resolve_page_icon(href)
-                  initial = html.escape(label[:1].upper() if label else "?")
+                  icon_url, scraped_desc = resolve_page_meta(href)
+                  desc_text = scraped_desc or FALLBACK_DESCRIPTIONS.get(label, "")
+                  initial = html.escape(label[:1].upper() if label else "?", quote=True)
                   if icon_url:
                       icon_html = (
                           f'<span class="icon">'
-                          f'<img src="{html.escape(icon_url)}" alt="" loading="lazy" '
+                          f'<img src="{html.escape(icon_url, quote=True)}" alt="" loading="lazy" '
                           f'data-initial="{initial}" '
                           f'onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{{className:\'fallback\',textContent:this.dataset.initial}}))" />'
                           f'</span>'
@@ -182,20 +245,78 @@ jobs:
                   else:
                       icon_html = f'<span class="icon"><span class="fallback">{initial}</span></span>'
 
+                  desc_html = (
+                      f'<div class="desc">{html.escape(desc_text, quote=True)}</div>'
+                      if desc_text
+                      else ""
+                  )
                   li_lines.append(
-                      f'        <li><a href="{html.escape(href)}">'
+                      f'        <li><a href="{html.escape(href, quote=True)}">'
                       f'<div class="left">{icon_html}'
-                      f'<div><div class="name">{html.escape(label)}</div>'
-                      f'<div class="path">{html.escape(href)}</div></div></div>'
+                      f'<div class="meta"><div class="name">{html.escape(label, quote=True)}</div>'
+                      f'<div class="path">{html.escape(href, quote=True)}</div>'
+                      f'{desc_html}</div></div>'
                       f'<span class="arrow">&#8594;</span></a></li>'
                   )
 
+                  sitemap_url = urllib.parse.urljoin(base_origin, f"{href.rstrip('/')}/sitemap.xml")
+                  if fetch_valid_sitemap(sitemap_url) and sitemap_url not in verified_sitemaps:
+                      verified_sitemaps.append(sitemap_url)
+
               sections_html.append(
                   f"    <section>\n"
-                  f"      <h2>{html.escape(repo_name)}</h2>\n"
+                  f"      <h2>{html.escape(repo_name, quote=True)}</h2>\n"
                   f"      <ul>\n" + "\n".join(li_lines) + "\n      </ul>\n"
                   f"    </section>"
               )
+
+          if not verified_sitemaps:
+              print("WARN: no live sub-site sitemaps verified; falling back to known sitemap list", file=sys.stderr)
+              verified_sitemaps = list(FALLBACK_SITEMAPS)
+          else:
+              for known_url in FALLBACK_SITEMAPS:
+                  if known_url not in verified_sitemaps:
+                      print(f"WARN: known sitemap {known_url} was not verified live; appending fallback entry", file=sys.stderr)
+                      verified_sitemaps.append(known_url)
+
+          lastmod = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+          sitemap_entries = "\n".join(
+              f"  <sitemap>\n    <loc>{html.escape(sm_url, quote=True)}</loc>\n    <lastmod>{lastmod}</lastmod>\n  </sitemap>"
+              for sm_url in verified_sitemaps
+          )
+          sitemap_index_xml = (
+              '<?xml version="1.0" encoding="UTF-8"?>\n'
+              '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+              f"{sitemap_entries}\n"
+              "</sitemapindex>\n"
+          )
+          with open("dist/sitemap_index.xml", "w", encoding="utf-8") as f:
+              f.write(sitemap_index_xml)
+
+          json_ld = json.dumps(
+              {
+                  "@context": "https://schema.org",
+                  "@graph": [
+                      {
+                          "@type": "Organization",
+                          "@id": f"{base_origin}/#organization",
+                          "name": "GreyPan",
+                          "url": f"{base_origin}/",
+                          "sameAs": [f"https://github.com/{owner}"],
+                      },
+                      {
+                          "@type": "WebSite",
+                          "@id": f"{base_origin}/#website",
+                          "name": site_title,
+                          "url": f"{base_origin}/",
+                          "description": site_description,
+                          "inLanguage": ["en", "zh-CN"],
+                          "publisher": {"@id": f"{base_origin}/#organization"},
+                      },
+                  ],
+              },
+              ensure_ascii=False,
+          ).replace("</", "<\\/")
 
           body_content = "\n".join(sections_html) if sections_html else '    <div class="empty">No sites found.</div>'
 
@@ -204,10 +325,24 @@ jobs:
           <head>
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1" />
-            <title>{html.escape(domain)}</title>
-            <link rel="canonical" href="{html.escape(base_origin)}/" />
+            <title>{html.escape(site_title, quote=True)}</title>
+            <meta name="description" content="{html.escape(site_description, quote=True)}" />
+            <link rel="canonical" href="{html.escape(base_origin, quote=True)}/" />
+            <meta property="og:type" content="website" />
+            <meta property="og:site_name" content="GreyPan" />
+            <meta property="og:title" content="{html.escape(site_title, quote=True)}" />
+            <meta property="og:description" content="{html.escape(site_description, quote=True)}" />
+            <meta property="og:url" content="{html.escape(base_origin, quote=True)}/" />
+            <meta property="og:image" content="{html.escape(og_image_url, quote=True)}" />
+            <meta property="og:image:width" content="1200" />
+            <meta property="og:image:height" content="630" />
+            <meta name="twitter:card" content="summary_large_image" />
+            <meta name="twitter:title" content="{html.escape(site_title, quote=True)}" />
+            <meta name="twitter:description" content="{html.escape(site_description, quote=True)}" />
+            <meta name="twitter:image" content="{html.escape(og_image_url, quote=True)}" />
             <link rel="icon" type="image/png" href="/favicon.png" />
             <link rel="apple-touch-icon" href="/favicon.png" />
+            <script type="application/ld+json">{json_ld}</script>
             <style>
               :root {{
                 color-scheme: light dark;
@@ -246,10 +381,15 @@ jobs:
                 margin: 0 auto;
               }}
               h1 {{
-                margin: 0 0 24px;
+                margin: 0 0 8px;
                 font-size: 28px;
                 font-weight: 700;
                 letter-spacing: -0.02em;
+              }}
+              .subtitle {{
+                margin: 0 0 24px;
+                font-size: 14px;
+                color: var(--muted);
               }}
               section {{
                 margin-bottom: 24px;
@@ -293,6 +433,9 @@ jobs:
                 gap: 12px;
                 min-width: 0;
               }}
+              .meta {{
+                min-width: 0;
+              }}
               .icon {{
                 width: 32px;
                 height: 32px;
@@ -325,6 +468,12 @@ jobs:
                 font-size: 12px;
                 white-space: nowrap;
               }}
+              .desc {{
+                margin-top: 4px;
+                color: var(--muted);
+                font-size: 13px;
+                line-height: 1.4;
+              }}
               .arrow {{
                 color: var(--accent);
                 font-size: 14px;
@@ -342,7 +491,8 @@ jobs:
           </head>
           <body>
             <main>
-              <h1>{html.escape(domain)}</h1>
+              <h1>{html.escape(domain, quote=True)}</h1>
+              <p class="subtitle">{html.escape(site_description, quote=True)}</p>
           {body_content}
             </main>
           </body>
